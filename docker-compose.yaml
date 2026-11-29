@@ -1,7 +1,9 @@
 services:
   db:
     image: postgres:16
-    container_name: expense-db
+        container_name: expense-db
+    ports:
+      - "5433:5432"
     environment:
       POSTGRES_USER: expense
       POSTGRES_PASSWORD: expense
