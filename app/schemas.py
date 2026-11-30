@@ -21,7 +21,9 @@ class UserInSchema(NameInSchema):
 
 
 class CategoryInSchema(NameInSchema):
-    pass
+    user_id = fields.Int(
+        strict=True, allow_none=True, validate=validate.Range(min=1)
+    )
 
 
 class RecordInSchema(Schema):
