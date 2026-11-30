@@ -1,11 +1,19 @@
+import os
 from datetime import datetime, timezone
 
 from flask import Flask, jsonify, request
+from flask_migrate import Migrate
 
+from app.models import db
 from app.storage import categories, records, users
 
 app = Flask(__name__)
 
+app.config["SQLALCHEMY_DATABASE_URI"] = os.environ["DATABASE_URL"]
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+
+db.init_app(app)
+migrate = Migrate(app, db)
 
 def utc_now_iso() -> str:
     """Поточний час UTC у форматі ISO 8601."""
