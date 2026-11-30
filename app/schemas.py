@@ -25,6 +25,12 @@ class CategoryInSchema(NameInSchema):
         strict=True, allow_none=True, validate=validate.Range(min=1)
     )
 
+class CategoryQuerySchema(Schema):
+    class Meta:
+        unknown = EXCLUDE
+
+    user_id = fields.Int(validate=validate.Range(min=1))
+
 
 class RecordInSchema(Schema):
     user_id = fields.Int(
