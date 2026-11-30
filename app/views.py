@@ -4,13 +4,13 @@ from datetime import datetime, timezone
 from flask import Flask, jsonify, request
 from flask_migrate import Migrate
 from marshmallow import ValidationError
-from sqlalchemy import text
+from sqlalchemy import or_, text
 from sqlalchemy.exc import SQLAlchemyError
-
 from app.models import CategoryModel, RecordModel, UserModel, db
 from app.schemas import (
     CategoryInSchema,
     CategoryOutSchema,
+    CategoryQuerySchema,
     RecordInSchema,
     RecordOutSchema,
     RecordQuerySchema,
@@ -27,6 +27,7 @@ migrate = Migrate(app, db)
 
 user_in = UserInSchema()
 category_in = CategoryInSchema()
+category_query = CategoryQuerySchema()
 record_in = RecordInSchema()
 record_query = RecordQuerySchema()
 user_out = UserOutSchema()
@@ -115,7 +116,23 @@ def delete_user(user_id):
 
 @app.route("/category", methods=["GET"])
 def get_categories():
-    items = CategoryModel.query.order_by(CategoryModel.id).all()
+    try:
+        params = category_query.load(request.args.to_dict())
+    except ValidationError as err:
+        return validation_error(err.messages)
+
+    query = CategoryModel.query
+    user_id = params.get("user_id")
+    if user_id is None:
+        query = query.filter(CategoryModel.user_id.is_(None))
+    else:
+        if db.session.get(UserModel, user_id) is None:
+            return error_response("not_found", f"User {user_id} not found", 404)
+        query = query.filter(
+            or_(CategoryModel.user_id.is_(None), CategoryModel.user_id == user_id)
+        )
+
+    items = query.order_by(CategoryModel.id).all()
     return jsonify(category_out.dump(items, many=True)), 200
 
 
@@ -125,6 +142,10 @@ def create_category():
         data = category_in.load(request.get_json(silent=True))
     except ValidationError as err:
         return validation_error(err.messages)
+
+    user_id = data.get("user_id")
+    if user_id is not None and db.session.get(UserModel, user_id) is None:
+        return error_response("not_found", f"User {user_id} not found", 404)
 
     category = CategoryModel(**data)
     db.session.add(category)
@@ -155,7 +176,8 @@ def create_record():
         return error_response(
             "not_found", f"User {data['user_id']} not found", 404
         )
-    if db.session.get(CategoryModel, data["category_id"]) is None:
+    category = db.session.get(CategoryModel, data["category_id"])
+    if category is None or category.user_id not in (None, data["user_id"]):
         return error_response(
             "not_found", f"Category {data['category_id']} not found", 404
         )
