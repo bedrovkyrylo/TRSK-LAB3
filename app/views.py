@@ -1,40 +1,62 @@
 import os
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from flask import Flask, jsonify, request
 from flask_migrate import Migrate
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from app.models import db
-from app.storage import categories, records, users
+from app.models import CategoryModel, RecordModel, UserModel, db
 
 app = Flask(__name__)
-
 app.config["SQLALCHEMY_DATABASE_URI"] = os.environ["DATABASE_URL"]
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
 db.init_app(app)
 migrate = Migrate(app, db)
 
-def utc_now_iso() -> str:
-    """Поточний час UTC у форматі ISO 8601."""
+
+def utc_now_iso():
     return datetime.now(timezone.utc).isoformat()
 
+
 def error_response(error, message, status):
-    """Єдиний формат JSON-помилки для всього API."""
     return jsonify({"error": error, "message": message}), status
 
+
 def is_int(value):
-    """True для цілого числа (bool у Python теж int, його відкидаємо)."""
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def is_number(value):
-    """True для числа (ціле або з крапкою), але не для bool."""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def serialize_user(user):
+    return {"id": user.id, "name": user.name}
+
+
+def serialize_category(category):
+    return {
+        "id": category.id,
+        "name": category.name,
+        "user_id": category.user_id,
+    }
+
+
+def serialize_record(record):
+    return {
+        "id": record.id,
+        "user_id": record.user_id,
+        "category_id": record.category_id,
+        "created_at": record.created_at.isoformat(),
+        "amount": float(record.amount),
+    }
+
 
 @app.route("/healthz/live", methods=["GET"])
 def liveness_check():
-    """Liveness: процес застосунку працює."""
     return jsonify({
         "status": "alive",
         "timestamp": utc_now_iso(),
@@ -43,30 +65,38 @@ def liveness_check():
 
 @app.route("/healthz/ready", methods=["GET"])
 def readiness_check():
-    """Readiness: застосунок готовий приймати трафік."""
+    try:
+        db.session.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "status": "not_ready",
+            "database": "unavailable",
+            "timestamp": utc_now_iso(),
+        }), 503
     return jsonify({
         "status": "ready",
-        "database": "not_connected_yet",
+        "database": "connected",
         "timestamp": utc_now_iso(),
     }), 200
 
+
 @app.route("/users", methods=["GET"])
 def get_users():
-    """Повертає список усіх користувачів."""
-    return jsonify(users.all()), 200
+    items = UserModel.query.order_by(UserModel.id).all()
+    return jsonify([serialize_user(item) for item in items]), 200
 
 
 @app.route("/user/<int:user_id>", methods=["GET"])
 def get_user(user_id):
-    """Повертає одного користувача за id."""
-    user = users.get(user_id)
+    user = db.session.get(UserModel, user_id)
     if user is None:
         return error_response("not_found", f"User {user_id} not found", 404)
-    return jsonify(user), 200
+    return jsonify(serialize_user(user)), 200
+
 
 @app.route("/user", methods=["POST"])
 def create_user():
-    """Створює нового користувача з тіла запиту."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return error_response(
@@ -81,25 +111,30 @@ def create_user():
             400,
         )
 
-    user = users.create({"name": name.strip()})
-    return jsonify(user), 201
+    user = UserModel(name=name.strip())
+    db.session.add(user)
+    db.session.commit()
+    return jsonify(serialize_user(user)), 201
+
 
 @app.route("/user/<int:user_id>", methods=["DELETE"])
 def delete_user(user_id):
-    """Видаляє користувача за id."""
-    if not users.delete(user_id):
+    user = db.session.get(UserModel, user_id)
+    if user is None:
         return error_response("not_found", f"User {user_id} not found", 404)
+    db.session.delete(user)
+    db.session.commit()
     return "", 204
+
 
 @app.route("/category", methods=["GET"])
 def get_categories():
-    """Повертає список усіх категорій."""
-    return jsonify(categories.all()), 200
+    items = CategoryModel.query.order_by(CategoryModel.id).all()
+    return jsonify([serialize_category(item) for item in items]), 200
 
 
 @app.route("/category", methods=["POST"])
 def create_category():
-    """Створює нову категорію з тіла запиту."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return error_response(
@@ -114,22 +149,26 @@ def create_category():
             400,
         )
 
-    category = categories.create({"name": name.strip()})
-    return jsonify(category), 201
+    category = CategoryModel(name=name.strip())
+    db.session.add(category)
+    db.session.commit()
+    return jsonify(serialize_category(category)), 201
 
 
 @app.route("/category/<int:category_id>", methods=["DELETE"])
 def delete_category(category_id):
-    """Видаляє категорію за id."""
-    if not categories.delete(category_id):
+    category = db.session.get(CategoryModel, category_id)
+    if category is None:
         return error_response(
             "not_found", f"Category {category_id} not found", 404
         )
+    db.session.delete(category)
+    db.session.commit()
     return "", 204
+
 
 @app.route("/record", methods=["POST"])
 def create_record():
-    """Створює запис про витрату."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return error_response(
@@ -152,41 +191,43 @@ def create_record():
             "Field 'amount' is required and must be a number",
             400,
         )
-    if users.get(user_id) is None:
+    if db.session.get(UserModel, user_id) is None:
         return error_response("not_found", f"User {user_id} not found", 404)
-    if categories.get(category_id) is None:
+    if db.session.get(CategoryModel, category_id) is None:
         return error_response(
             "not_found", f"Category {category_id} not found", 404
         )
 
-    record = records.create({
-        "user_id": user_id,
-        "category_id": category_id,
-        "created_at": utc_now_iso(),
-        "amount": amount,
-    })
-    return jsonify(record), 201
+    record = RecordModel(
+        user_id=user_id,
+        category_id=category_id,
+        amount=Decimal(str(amount)),
+    )
+    db.session.add(record)
+    db.session.commit()
+    return jsonify(serialize_record(record)), 201
 
 
 @app.route("/record/<int:record_id>", methods=["GET"])
 def get_record(record_id):
-    """Повертає запис за id."""
-    record = records.get(record_id)
+    record = db.session.get(RecordModel, record_id)
     if record is None:
         return error_response("not_found", f"Record {record_id} not found", 404)
-    return jsonify(record), 200
+    return jsonify(serialize_record(record)), 200
 
 
 @app.route("/record/<int:record_id>", methods=["DELETE"])
 def delete_record(record_id):
-    """Видаляє запис за id."""
-    if not records.delete(record_id):
+    record = db.session.get(RecordModel, record_id)
+    if record is None:
         return error_response("not_found", f"Record {record_id} not found", 404)
+    db.session.delete(record)
+    db.session.commit()
     return "", 204
+
 
 @app.route("/record", methods=["GET"])
 def get_records():
-    """Повертає записи, відфільтровані за user_id та/або category_id."""
     if "user_id" not in request.args and "category_id" not in request.args:
         return error_response(
             "invalid_request",
@@ -202,15 +243,16 @@ def get_records():
                 filters[name] = int(request.args[name])
             except ValueError:
                 return error_response(
-                    "invalid_request", f"Query parameter '{name}' must be an integer", 400
+                    "invalid_request",
+                    f"Query parameter '{name}' must be an integer",
+                    400,
                 )
 
-    result = [
-        record
-        for record in records.all()
-        if all(record[key] == value for key, value in filters.items())
-    ]
-    return jsonify(result), 200
+    items = (
+        RecordModel.query.filter_by(**filters).order_by(RecordModel.id).all()
+    )
+    return jsonify([serialize_record(item) for item in items]), 200
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8080)
